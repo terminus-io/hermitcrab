@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hermitcrab-config
+  namespace: hermitcrab
+data:
+  DATA_DIR: "/hermitcrab"
+  PORT: "8080"
+  LLM_MODEL: "deepseek-v4-flash"
+  LLM_BASE_URL: "https://api.deepseek.com/anthropic"
+  LLM_MAX_TOKENS: "4096"
+  MAX_TOOL_ITERATIONS: "10"
+  ALLOWED_COMMANDS: "ls,cat,grep,find,git,echo,head,tail,wc,sort,uniq,cut,tr,awk,sed,curl,wget,ping,kubectl"
+  REGISTRY_ENABLED: "true"
+  REGISTRY_URL: "http://web-console.a2a-registry-system.svc.cluster.local:8082"
+  LOG_LEVEL: "info"

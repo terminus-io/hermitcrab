@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hermitcrab
+  namespace: hermitcrab
+  labels:
+    app: hermitcrab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hermitcrab
+  template:
+    metadata:
+      labels:
+        app: hermitcrab
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+      containers:
+        - name: hermitcrab
+          image: 10.29.15.63/terminus-io/hermitcrab:v0.2
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8080
+              name: http
+          envFrom:
+            - configMapRef:
+                name: hermitcrab-config
+            - secretRef:
+                name: hermitcrab-secret
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: data
+              mountPath: /hermitcrab
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: hermitcrab-data

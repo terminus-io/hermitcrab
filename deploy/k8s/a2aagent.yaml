@@ -1,0 +1,29 @@
+# A2AAgent CRD — registers this agent with the a2a-registry.
+# This is the K8s-native way to register (no API call needed).
+# If you prefer runtime registration via the registry API, set
+# REGISTRY_ENABLED=true in the ConfigMap and this CRD is optional.
+apiVersion: a2a.io/v1
+kind: A2AAgent
+metadata:
+  name: hermitcrab
+  namespace: hermitcrab
+spec:
+  name: "hermitcrab"
+  description: "A lightweight AI agent — like a hermit crab, small but capable."
+  version: "0.1.0"
+  url: "http://hermitcrab.hermitcrab.svc.cluster.local:8080"
+  protocolVersion: "1.0"
+  enabled: true
+  capabilities:
+    streaming: true
+  defaultInputModes:
+    - "text"
+  defaultOutputModes:
+    - "text"
+  healthCheck:
+    intervalSeconds: 30
+    timeoutSeconds: 10
+  tags:
+    - "ai"
+    - "llm"
+    - "agent"
