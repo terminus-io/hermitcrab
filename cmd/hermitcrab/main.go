@@ -13,16 +13,11 @@ import (
 	"time"
 
 	"github.com/terminus-io/hermitcrab/internal/a2a"
-	"github.com/terminus-io/hermitcrab/internal/agent"
+	"github.com/terminus-io/hermitcrab/internal/app"
 	"github.com/terminus-io/hermitcrab/internal/config"
-	"github.com/terminus-io/hermitcrab/internal/llm"
-	"github.com/terminus-io/hermitcrab/internal/memory"
-	"github.com/terminus-io/hermitcrab/internal/nudge"
 	"github.com/terminus-io/hermitcrab/internal/registry"
 	"github.com/terminus-io/hermitcrab/internal/resolve"
-	"github.com/terminus-io/hermitcrab/internal/store"
 	"github.com/terminus-io/hermitcrab/internal/skill"
-	"github.com/terminus-io/hermitcrab/internal/tool"
 )
 
 func main() {
@@ -35,100 +30,31 @@ func main() {
 	agentURL := resolve.AgentURL(cfg.Port)
 	slog.Info("hermitcrab starting", "port", cfg.Port, "model", cfg.LLMModel, "url", agentURL)
 
-	// -----------------------------------------------------------------------
-	// 1. Memory
-	// -----------------------------------------------------------------------
-	memStore, err := memory.NewFileStore(cfg.MemoryDir)
+	application, err := app.New(cfg)
 	if err != nil {
-		fatal("init memory store", err)
+		fatal("init app", err)
 	}
-	// Create default memory files on first boot.
-	if err := memStore.InitDefaults(); err != nil {
-		slog.Warn("init default memory files", "err", err)
-	}
-	// 1b. SQLite store for session persistence.
-	dbPath := cfg.DataDir + "/store.db"
-	dbStore, err := store.Open(dbPath)
-	if err != nil {
-		fatal("init sqlite store", err)
-	}
-	defer dbStore.Close()
-	slog.Info("sqlite store opened", "path", dbPath)
-
-	snapshotter := memory.NewSnapshotter(memStore)
-	snapshot, err := snapshotter.Freeze()
-	if err != nil {
-		slog.Warn("freeze memory snapshot", "err", err)
-	}
-	slog.Info("memory loaded", "dir", cfg.MemoryDir, "memory_len", len(snapshot.Memory))
+	defer application.Close()
 
 	// -----------------------------------------------------------------------
-	// 2. Skills
-	// -----------------------------------------------------------------------
-	skillLdr := skill.NewLoader(cfg.SkillsDir)
-	skillIdx, err := skillLdr.BuildIndex()
-	if err != nil {
-		slog.Warn("build skill index", "err", err)
-	}
-	slog.Info("skills loaded", "dir", cfg.SkillsDir, "count", skillIdx.Len())
-
-	// -----------------------------------------------------------------------
-	// 3. Tools (including self-evolving skill tools)
-	// -----------------------------------------------------------------------
-	reg := tool.NewRegistry()
-	for _, t := range tool.FileOps(cfg.WorkDir) {
-		must(reg.Register(t), "register file tool")
-	}
-	must(reg.Register(tool.ShellTool(cfg.AllowedCommandList(), 30*time.Second)), "register shell tool")
-	must(reg.Register(tool.WebFetchTool()), "register web fetch tool")
-	for _, t := range tool.SkillTools(skillLdr) {
-		must(reg.Register(t), "register skill tool")
-	}
-	for _, t := range tool.MemoryTools(memStore) {
-		must(reg.Register(t), "register memory tool")
-	}
-	// Self-evolving: agent can create/update skills from experience.
-	must(reg.Register(tool.NewCreateSkillTool(skillLdr)), "register create_skill tool")
-	must(reg.Register(tool.NewUpdateSkillTool(skillLdr)), "register update_skill tool")
-	slog.Info("tools registered", "count", len(reg.List()))
-
-	// -----------------------------------------------------------------------
-	// 4. LLM
-	// -----------------------------------------------------------------------
-	if cfg.LLMAPIKey == "" {
-		fatal("LLM_API_KEY", errors.New("LLM_API_KEY environment variable is required"))
-	}
-	llmClient := newLLMClient(cfg)
-	slog.Info("llm client ready", "provider", cfg.LLMProvider, "base_url", cfg.LLMBaseURL)
-
-	// -----------------------------------------------------------------------
-	// 5. Agent
-	// -----------------------------------------------------------------------
-	promptBuilder := agent.NewPromptBuilder(snapshotter, skillLdr, reg)
-	ag := agent.New(llmClient, reg, promptBuilder, cfg.LLMModel, cfg.LLMMaxTokens, cfg.MaxToolIterations)
-	slog.Info("agent initialized", "max_iters", cfg.MaxToolIterations)
-
-	// 5b. Nudge Engine — background review of conversations (Hermes-style).
-	var ne *nudge.Engine
-	if cfg.NudgeMemoryInterval > 0 || cfg.NudgeSkillInterval > 0 {
-		ne = nudge.New(ag, cfg.NudgeMemoryInterval, cfg.NudgeSkillInterval)
-		slog.Info("nudge engine enabled",
-			"memory_interval", cfg.NudgeMemoryInterval,
-			"skill_interval", cfg.NudgeSkillInterval,
-		)
-	} else {
-		slog.Info("nudge engine disabled (set NUDGE_MEMORY_INTERVAL / NUDGE_SKILL_INTERVAL > 0 to enable)")
-	}
-
-	// -----------------------------------------------------------------------
-	// 6. A2A Server
+	// A2A Server
 	// -----------------------------------------------------------------------
 	registryURL := ""
 	if cfg.RegistryEnabled {
 		registryURL = cfg.RegistryURL
 	}
-	executor := a2a.NewAgentExecutor(ag, llmClient, skillLdr, memStore, dbStore, registryURL, agentURL, ne)
-	srv := a2a.NewServer(agentURL, executor, skillLdr)
+	executor := a2a.NewAgentExecutor(
+		application.Agent,
+		application.LLMClient,
+		application.SkillLoader,
+		application.MemoryStore,
+		application.Store,
+		registryURL,
+		agentURL,
+		application.Nudge,
+		application.Snapshotter,
+	)
+	srv := a2a.NewServer(agentURL, executor, application.SkillLoader)
 
 	addr := fmt.Sprintf("0.0.0.0:%d", cfg.Port)
 	httpSrv := &http.Server{
@@ -151,7 +77,7 @@ func main() {
 	if cfg.RegistryEnabled && cfg.RegistryURL != "" {
 		go func() {
 			time.Sleep(2 * time.Second) // wait for server to be ready
-			registerWithRegistry(cfg, agentURL, skillLdr)
+			registerWithRegistry(cfg, agentURL, application.SkillLoader)
 		}()
 	}
 
@@ -227,14 +153,5 @@ func fatal(msg string, err error) {
 func must(err error, msg string) {
 	if err != nil {
 		fatal(msg, err)
-	}
-}
-
-func newLLMClient(cfg *config.Config) llm.Client {
-	switch cfg.LLMProvider {
-	case "openai":
-		return llm.NewOpenAI(cfg.LLMBaseURL, cfg.LLMAPIKey)
-	default:
-		return llm.NewAnthropic(cfg.LLMBaseURL, cfg.LLMAPIKey)
 	}
 }

@@ -11,7 +11,7 @@ spec:
   name: "hermitcrab"
   description: "A lightweight AI agent — like a hermit crab, small but capable."
   version: "0.1.0"
-  url: "http://hermitcrab.hermitcrab.svc.cluster.local:8080"
+  url: "http://hermitcrab-agent.hermitcrab.svc.cluster.local:8080"
   protocolVersion: "1.0"
   enabled: true
   capabilities:

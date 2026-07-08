@@ -2,12 +2,14 @@ package memory
 
 import (
 	"fmt"
+	"sync"
 	"time"
 )
 
 // Snapshotter manages frozen memory snapshots.
 type Snapshotter struct {
 	store    *FileStore
+	mu       sync.RWMutex
 	snapshot *Snapshot
 }
 
@@ -30,7 +32,9 @@ func (s *Snapshotter) Freeze() (*Snapshot, error) {
 		Soul:     truncateTo(soul, MaxSoulChars),
 		FrozenAt: time.Now(),
 	}
+	s.mu.Lock()
 	s.snapshot = snap
+	s.mu.Unlock()
 	return snap, nil
 }
 
@@ -43,6 +47,8 @@ func truncateTo(s string, maxLen int) string {
 
 // Snapshot returns the current frozen snapshot, or nil if not yet frozen.
 func (s *Snapshotter) Snapshot() *Snapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.snapshot
 }
 

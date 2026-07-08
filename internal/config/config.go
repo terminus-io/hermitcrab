@@ -60,11 +60,12 @@ func Load() *Config {
 		LLMBaseURL:   envStr("LLM_BASE_URL", "https://api.anthropic.com"),
 		LLMMaxTokens: envInt("LLM_MAX_TOKENS", 4096),
 
-		DataDir:            envStr("DATA_DIR", "/hermitcrab"),
-		MaxToolIterations:  envInt("MAX_TOOL_ITERATIONS", 10),
+		DataDir:             envStr("DATA_DIR", "/hermitcrab"),
+		SkillsDir:           envStr("SKILLS_DIR", "/skills"),
+		MaxToolIterations:   envInt("MAX_TOOL_ITERATIONS", 10),
 		NudgeMemoryInterval: envInt("NUDGE_MEMORY_INTERVAL", 5),
 		NudgeSkillInterval:  envInt("NUDGE_SKILL_INTERVAL", 5),
-		AllowedCommands:    envStr("ALLOWED_COMMANDS",
+		AllowedCommands: envStr("ALLOWED_COMMANDS",
 			"ls,cat,grep,find,git,echo,head,tail,wc,sort,uniq,cut,tr,awk,sed,curl,wget,ping"),
 		RegistryEnabled: envBool("REGISTRY_ENABLED", false),
 		RegistryURL:     envStr("REGISTRY_URL", ""),
@@ -79,7 +80,7 @@ func (c *Config) derivePaths() {
 		c.MemoryDir = c.DataDir + "/memory"
 	}
 	if c.SkillsDir == "" {
-		c.SkillsDir = c.DataDir + "/skills"
+		c.SkillsDir = "/skills"
 	}
 	if c.WorkDir == "" {
 		c.WorkDir = c.DataDir + "/work"

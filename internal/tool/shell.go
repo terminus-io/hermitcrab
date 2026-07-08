@@ -3,6 +3,7 @@ package tool
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -24,8 +25,10 @@ func ShellTool(allowedCmds []string, timeout time.Duration) Tool {
 	return &shellTool{allowedCmds: allowedCmds, timeout: timeout}
 }
 
-func (t *shellTool) Name() string        { return "run_shell" }
-func (t *shellTool) Description() string { return "Execute a shell command (allowlisted). Use for git, grep, find, cat, ls, and other safe operations." }
+func (t *shellTool) Name() string { return "run_shell" }
+func (t *shellTool) Description() string {
+	return "Execute a shell command (allowlisted). Use for git, grep, find, cat, ls, and other safe operations."
+}
 func (t *shellTool) Parameters() Parameters {
 	return Parameters{
 		Type: "object",
@@ -69,6 +72,12 @@ func (t *shellTool) Execute(ctx context.Context, args map[string]any) (string, e
 
 	// Execute.
 	cmd := exec.CommandContext(ctx, "sh", "-c", cmdStr)
+	cmd.Env = os.Environ()
+	for key, value := range RuntimeEnvFromContext(ctx) {
+		if strings.TrimSpace(key) != "" && strings.TrimSpace(value) != "" {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
 	output, err := cmd.CombinedOutput()
 
 	if ctx.Err() == context.DeadlineExceeded {

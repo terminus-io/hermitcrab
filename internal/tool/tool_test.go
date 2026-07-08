@@ -121,6 +121,24 @@ func TestShellTool_Allowlist(t *testing.T) {
 	}
 }
 
+func TestShellTool_RuntimeEnv(t *testing.T) {
+	tl := tool.ShellTool([]string{"sh"}, 5)
+	ctx := tool.ContextWithRuntimeEnv(context.Background(), map[string]string{
+		"OPENLINKER_RUN_ID": "run-test",
+	})
+
+	result, err := tl.Execute(ctx, map[string]any{
+		"command":      `sh -c 'printf %s "$OPENLINKER_RUN_ID"'`,
+		"timeout_secs": float64(5),
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if result != "run-test" {
+		t.Fatalf("result = %q, want run-test", result)
+	}
+}
+
 func TestRegistry(t *testing.T) {
 	reg := tool.NewRegistry()
 

@@ -31,6 +31,7 @@ type AgentExecutor struct {
 	llmClient   llm.Client
 	skillLdr    *skill.Loader
 	memStore    *memory.FileStore
+	snapshotter *memory.Snapshotter
 	store       *store.Store // SQLite for session persistence
 	registryURL string
 	agentURL    string
@@ -40,12 +41,17 @@ type AgentExecutor struct {
 var _ a2asrv.AgentExecutor = (*AgentExecutor)(nil)
 
 func NewAgentExecutor(ag *agent.Agent, llmClient llm.Client, sl *skill.Loader, ms *memory.FileStore,
-	st *store.Store, registryURL, agentURL string, ne *nudge.Engine) *AgentExecutor {
+	st *store.Store, registryURL, agentURL string, ne *nudge.Engine, snapshotter ...*memory.Snapshotter) *AgentExecutor {
+	var snap *memory.Snapshotter
+	if len(snapshotter) > 0 {
+		snap = snapshotter[0]
+	}
 	return &AgentExecutor{
 		agent:       ag,
 		llmClient:   llmClient,
 		skillLdr:    sl,
 		memStore:    ms,
+		snapshotter: snap,
 		store:       st,
 		registryURL: registryURL,
 		agentURL:    agentURL,
@@ -173,6 +179,11 @@ func (e *AgentExecutor) compactAndStore(sessionKey string, oldMsgs []llm.Message
 	if err := e.memStore.AppendEntry(memory.SectionMemory, entry); err != nil {
 		slog.Warn("compaction: write memory failed", "err", err)
 		return
+	}
+	if e.snapshotter != nil {
+		if _, err := e.snapshotter.Refresh(); err != nil {
+			slog.Warn("compaction: refresh memory snapshot failed", "err", err)
+		}
 	}
 	slog.Info("compaction: summary stored", "session", sessionKey, "summary_len", len(summary))
 }

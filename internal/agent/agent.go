@@ -94,11 +94,17 @@ func (a *Agent) RunTurn(ctx context.Context, history []llm.Message, userMessage 
 
 		// If the response has text but no tool calls, we're done.
 		if len(resp.ToolCalls) == 0 {
-			finalContent = resp.Content
+			finalContent = strings.TrimSpace(resp.Content)
+			if finalContent == "" {
+				finalContent, err = a.synthesizeFinalResponse(ctx, messages, userMessage)
+				if err != nil {
+					return "", allReasoning, messages, err
+				}
+			}
 			// Add assistant message to history.
 			messages = append(messages, llm.Message{
 				Role:    llm.RoleAssistant,
-				Content: resp.Content,
+				Content: finalContent,
 			})
 			break
 		}
@@ -129,11 +135,21 @@ func (a *Agent) RunTurn(ctx context.Context, history []llm.Message, userMessage 
 
 		// If we've hit the max iterations, return whatever we have.
 		if iter == a.maxIters-1 {
-			finalContent = resp.Content
+			finalContent, err = a.synthesizeFinalResponse(ctx, messages, userMessage)
+			if err != nil {
+				return "", allReasoning, messages, err
+			}
+			messages = append(messages, llm.Message{
+				Role:    llm.RoleAssistant,
+				Content: finalContent,
+			})
 			slog.Warn("agent: max iterations reached", "max_iters", a.maxIters)
 		}
 	}
 
+	if strings.TrimSpace(finalContent) == "" {
+		return "", allReasoning, messages, fmt.Errorf("agent: empty final response")
+	}
 	return finalContent, allReasoning, messages, nil
 }
 
@@ -171,6 +187,32 @@ func (a *Agent) executeTool(ctx context.Context, tc llm.ToolCall) string {
 	}
 
 	return result
+}
+
+func (a *Agent) synthesizeFinalResponse(ctx context.Context, messages []llm.Message, userMessage string) (string, error) {
+	synthesisMessages := append([]llm.Message{}, messages...)
+	synthesisMessages = append(synthesisMessages, llm.Message{
+		Role: llm.RoleUser,
+		Content: "Produce the final answer to the original user request using only the conversation and tool results above. " +
+			"Do not call tools. Do not say you are still checking. If the task could not be completed, explain the blocker clearly.\n\n" +
+			"Original user request:\n" + userMessage,
+	})
+
+	resp, err := a.llmClient.Chat(ctx, &llm.ChatRequest{
+		Model:       a.model,
+		System:      a.prompt.Build(),
+		Messages:    synthesisMessages,
+		MaxTokens:   a.maxTokens,
+		Temperature: a.temperature,
+	})
+	if err != nil {
+		return "", fmt.Errorf("agent: synthesize final response: %w", err)
+	}
+	content := strings.TrimSpace(resp.Content)
+	if content == "" {
+		return "", fmt.Errorf("agent: synthesize final response: empty response")
+	}
+	return content, nil
 }
 
 // SystemPrompt returns the current system prompt (useful for debugging).

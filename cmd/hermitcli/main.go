@@ -14,15 +14,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	openlinker "github.com/OpenLinker-ai/openlinker-go"
 	"github.com/a2aproject/a2a-go/v2/a2a"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -30,21 +32,33 @@ import (
 // A2A client (minimal, embedded)
 // ---------------------------------------------------------------------------
 
-type a2aClient struct {
-	addr   string
-	client *http.Client
+type chatClient interface {
+	SendMessage(context.Context, string) (string, error)
 }
 
-func newA2AClient(addr string) *a2aClient {
+type a2aClient struct {
+	addr      string
+	apiKey    string
+	contextID string
+	client    *http.Client
+}
+
+func newA2AClient(addr, apiKey, contextID string) *a2aClient {
+	if strings.TrimSpace(contextID) == "" {
+		contextID = newContextID()
+	}
 	return &a2aClient{
-		addr:   strings.TrimRight(addr, "/"),
-		client: &http.Client{Timeout: 600 * time.Second},
+		addr:      strings.TrimRight(addr, "/"),
+		apiKey:    strings.TrimSpace(apiKey),
+		contextID: strings.TrimSpace(contextID),
+		client:    &http.Client{Timeout: 600 * time.Second},
 	}
 }
 
 func (c *a2aClient) SendMessage(ctx context.Context, text string) (string, error) {
 	// Use proper a2a-go v2 types for correct JSON serialization.
 	msg := a2a.NewMessage(a2a.MessageRoleUser, a2a.NewTextPart(text))
+	msg.ContextID = c.contextID
 
 	reqBody := map[string]any{
 		"jsonrpc": "2.0",
@@ -65,7 +79,9 @@ func (c *a2aClient) SendMessage(ctx context.Context, text string) (string, error
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("request failed: %w", err)
@@ -77,14 +93,18 @@ func (c *a2aClient) SendMessage(ctx context.Context, text string) (string, error
 		return "", err
 	}
 
+	// Handle concatenated JSON (SSE/multi-object): take only the first complete JSON object.
+	respBody = firstJSONObject(respBody)
+
 	var rpcResp struct {
 		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
 		Result json.RawMessage `json:"result"`
 	}
+
 	if err := json.Unmarshal(respBody, &rpcResp); err != nil {
-		return "", fmt.Errorf("parse response: %w", err)
+		return string(respBody), fmt.Errorf("parse response: %w", err)
 	}
 	if rpcResp.Error != nil {
 		return "", fmt.Errorf("agent error: %s", rpcResp.Error.Message)
@@ -93,18 +113,25 @@ func (c *a2aClient) SendMessage(ctx context.Context, text string) (string, error
 	// In a2a-go v2, SendMessage returns {message: {...}} for completed tasks.
 	var result struct {
 		Message struct {
-			Parts []struct {
+			ContextID string `json:"contextId"`
+			Parts     []struct {
 				Text string `json:"text"`
 			} `json:"parts"`
 		} `json:"message"`
 		Task *struct {
-			Status struct {
+			ContextID string `json:"contextId"`
+			Status    struct {
 				State string `json:"state"`
 			} `json:"status"`
 		} `json:"task,omitempty"`
 	}
 	if err := json.Unmarshal(rpcResp.Result, &result); err != nil {
 		return "", fmt.Errorf("parse result: %w", err)
+	}
+	if strings.TrimSpace(result.Message.ContextID) != "" {
+		c.contextID = strings.TrimSpace(result.Message.ContextID)
+	} else if result.Task != nil && strings.TrimSpace(result.Task.ContextID) != "" {
+		c.contextID = strings.TrimSpace(result.Task.ContextID)
 	}
 
 	// Separate reasoning from content.
@@ -131,19 +158,224 @@ func (c *a2aClient) SendMessage(ctx context.Context, text string) (string, error
 	return "(no response)", nil
 }
 
+type openlinkerA2AClient struct {
+	client    *openlinker.A2AClient
+	contextID string
+}
+
+func newOpenLinkerA2AClient(apiBase, endpoint, agent, token, contextID, dialect string) (*openlinkerA2AClient, error) {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		apiBase = strings.TrimRight(strings.TrimSpace(apiBase), "/")
+		agent = strings.Trim(strings.TrimSpace(agent), "/")
+		if apiBase == "" {
+			return nil, fmt.Errorf("openlinker api base is required")
+		}
+		if agent == "" {
+			return nil, fmt.Errorf("openlinker agent slug is required")
+		}
+		endpoint = apiBase + "/api/v1/a2a/agents/" + url.PathEscape(agent)
+	}
+	if strings.TrimSpace(contextID) == "" {
+		contextID = newContextID()
+	}
+
+	client, err := openlinker.NewA2AClient(
+		endpoint,
+		openlinker.WithA2AToken(token),
+		openlinker.WithA2ADialect(dialect),
+		openlinker.WithA2AHTTPClient(&http.Client{Timeout: 600 * time.Second}),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &openlinkerA2AClient{
+		client:    client,
+		contextID: strings.TrimSpace(contextID),
+	}, nil
+}
+
+func (c *openlinkerA2AClient) SendMessage(ctx context.Context, text string) (string, error) {
+	params := openlinker.NewA2ATextMessageParams("cli-"+fmt.Sprint(time.Now().UnixNano()), text, nil)
+	params.Message.ContextID = c.contextID
+
+	resp, err := c.client.SendMessageResponse(ctx, params)
+	if err != nil {
+		return "", err
+	}
+
+	var content string
+	if resp.Message != nil {
+		if strings.TrimSpace(resp.Message.ContextID) != "" {
+			c.contextID = strings.TrimSpace(resp.Message.ContextID)
+		}
+		content = openlinkerDisplayText(openlinker.ExtractA2AText(resp.Message))
+	} else if resp.Task != nil {
+		task, err := c.waitForTask(ctx, resp.Task)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(task.ContextID) != "" {
+			c.contextID = strings.TrimSpace(task.ContextID)
+		}
+		content = openlinkerTaskDisplayText(task)
+	}
+	if strings.TrimSpace(content) == "" {
+		return "(no response)", nil
+	}
+	return content, nil
+}
+
+func (c *openlinkerA2AClient) waitForTask(ctx context.Context, task *openlinker.A2ATask) (*openlinker.A2ATask, error) {
+	if task == nil {
+		return nil, fmt.Errorf("openlinker returned an empty task")
+	}
+	historyLength := 20
+	for {
+		state := openlinker.NormalizeA2ATaskState(task.Status.State)
+		switch state {
+		case "", "completed":
+			return task, nil
+		case "failed", "canceled", "rejected":
+			if text := strings.TrimSpace(openlinker.ExtractA2AText(task)); text != "" {
+				return nil, fmt.Errorf("openlinker task %s %s: %s", task.ID, state, text)
+			}
+			return nil, fmt.Errorf("openlinker task %s %s", task.ID, state)
+		case "input_required", "auth_required":
+			if text := strings.TrimSpace(openlinker.ExtractA2AText(task)); text != "" {
+				return task, nil
+			}
+			return nil, fmt.Errorf("openlinker task %s requires %s", task.ID, strings.ReplaceAll(state, "_", " "))
+		}
+		if strings.TrimSpace(task.ID) == "" {
+			return task, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(1500 * time.Millisecond):
+		}
+
+		next, err := c.client.GetTask(ctx, openlinker.A2ATaskQueryParams{
+			ID:            task.ID,
+			HistoryLength: &historyLength,
+		})
+		if err != nil {
+			return nil, err
+		}
+		task = next
+	}
+}
+
+func openlinkerTaskDisplayText(task *openlinker.A2ATask) string {
+	if task == nil {
+		return ""
+	}
+	if text := openlinkerDisplayText(extractArtifactsText(task.Artifacts)); text != "" {
+		return text
+	}
+	if task.Status.Message != nil {
+		if text := openlinkerDisplayText(openlinker.ExtractA2AText(task.Status.Message)); text != "" {
+			return text
+		}
+	}
+	for i := len(task.History) - 1; i >= 0; i-- {
+		msg := task.History[i]
+		role := strings.ToLower(strings.TrimSpace(msg.Role))
+		if role == "user" || role == "role_user" {
+			continue
+		}
+		if text := openlinkerDisplayText(openlinker.ExtractA2AText(msg)); text != "" {
+			return text
+		}
+	}
+	return openlinkerDisplayText(openlinker.ExtractA2AText(task))
+}
+
+func extractArtifactsText(artifacts []openlinker.A2AArtifact) string {
+	var lines []string
+	for _, artifact := range artifacts {
+		text := strings.TrimSpace(openlinker.ExtractA2AText(artifact))
+		if text != "" {
+			lines = append(lines, text)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func openlinkerDisplayText(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+
+	seen := make(map[string]bool)
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			if len(out) > 0 && out[len(out)-1] != "" {
+				out = append(out, "")
+			}
+			continue
+		}
+		key := normalizeDisplayLine(line)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, line)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+func normalizeDisplayLine(line string) string {
+	line = strings.TrimSpace(line)
+	line = strings.TrimPrefix(line, "native worker received:")
+	line = strings.TrimSpace(line)
+	return strings.Join(strings.Fields(line), " ")
+}
+
+// firstJSONObject extracts the first complete JSON object from a byte slice.
+func firstJSONObject(b []byte) []byte {
+	b = bytes.TrimLeft(b, " \t\r\n")
+	if len(b) == 0 || b[0] != '{' {
+		return b
+	}
+	depth := 0
+	for i, c := range b {
+		switch c {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return b[:i+1]
+			}
+		}
+	}
+	return b
+}
+
+func newContextID() string {
+	return fmt.Sprintf("hermitcli-%d", time.Now().UnixNano())
+}
+
 // ---------------------------------------------------------------------------
 // TUI Model
 // ---------------------------------------------------------------------------
 
 type model struct {
-	viewport  viewport.Model
-	textarea  textarea.Model
-	client    *a2aClient
-	messages  []chatMsg
-	waiting   bool
-	err       error
-	width     int
-	height    int
+	viewport viewport.Model
+	textarea textarea.Model
+	client   chatClient
+	messages []chatMsg
+	waiting  bool
+	err      error
+	width    int
+	height   int
 }
 
 type chatMsg struct {
@@ -156,7 +388,7 @@ type agentRespMsg struct {
 	err     error
 }
 
-func initialModel(addr string) model {
+func initialModel(client chatClient) model {
 	ta := textarea.New()
 	ta.Placeholder = "Type your message... (Ctrl+D to send, Esc to quit)"
 	ta.SetHeight(3)
@@ -168,7 +400,7 @@ func initialModel(addr string) model {
 	return model{
 		viewport: vp,
 		textarea: ta,
-		client:   newA2AClient(addr),
+		client:   client,
 	}
 }
 
@@ -307,9 +539,9 @@ func (m model) View() string {
 // ---------------------------------------------------------------------------
 
 var (
-	userStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true)  // yellow
-	agentStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)  // cyan
-	errorStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)  // red
+	userStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true)   // yellow
+	agentStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)   // cyan
+	errorStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)   // red
 	waitingStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Italic(true) // gray
 	reasoningStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Italic(true) // gray+italic for thinking
 	inputStyle     = lipgloss.NewStyle().
@@ -322,7 +554,7 @@ var (
 // Commands
 // ---------------------------------------------------------------------------
 
-func sendMessageCmd(client *a2aClient, text string) tea.Cmd {
+func sendMessageCmd(client chatClient, text string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
@@ -338,10 +570,33 @@ func sendMessageCmd(client *a2aClient, text string) tea.Cmd {
 
 func main() {
 	addr := flag.String("addr", "http://localhost:8080", "Agent A2A endpoint address")
+	apiKey := flag.String("apikey", "", "Registry API key for Authorization header")
+	openlinkerAPI := flag.String("api", defaultEnv("OPENLINKER_API_BASE", "OPENLINKER_API_URL"), "OpenLinker API base URL; enables OpenLinker mode with -agent")
+	openlinkerEndpoint := flag.String("a2a-endpoint", "", "Full OpenLinker A2A endpoint URL; overrides -api/-agent")
+	openlinkerAgent := flag.String("agent", "", "OpenLinker A2A agent slug")
+	openlinkerToken := flag.String("token", defaultEnv("OPENLINKER_TOKEN", "OPENLINKER_USER_TOKEN"), "OpenLinker user token for Authorization header")
+	openlinkerDialect := flag.String("a2a-dialect", openlinker.A2ADialectCurrent, "A2A method dialect: current or legacy")
+	defaultContextID := os.Getenv("HERMITCLI_CONTEXT_ID")
+	if strings.TrimSpace(defaultContextID) == "" {
+		defaultContextID = newContextID()
+	}
+	contextID := flag.String("context", defaultContextID, "A2A contextId for this chat session")
 	flag.Parse()
 
+	var client chatClient
+	if strings.TrimSpace(*openlinkerAgent) != "" || strings.TrimSpace(*openlinkerEndpoint) != "" {
+		c, err := newOpenLinkerA2AClient(*openlinkerAPI, *openlinkerEndpoint, *openlinkerAgent, *openlinkerToken, *contextID, *openlinkerDialect)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "hermitcli: %v\n", err)
+			os.Exit(1)
+		}
+		client = c
+	} else {
+		client = newA2AClient(*addr, *apiKey, *contextID)
+	}
+
 	p := tea.NewProgram(
-		initialModel(*addr),
+		initialModel(client),
 		tea.WithAltScreen(),
 	)
 
@@ -349,4 +604,13 @@ func main() {
 		fmt.Fprintf(os.Stderr, "hermitcli: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func defaultEnv(names ...string) string {
+	for _, name := range names {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			return value
+		}
+	}
+	return ""
 }

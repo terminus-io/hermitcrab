@@ -6,11 +6,21 @@ metadata:
 data:
   DATA_DIR: "/hermitcrab"
   PORT: "8080"
+
+  # Agent identity for a2a-registry registration.
+  # AGENT_SERVICE_NAME is used to construct the Service DNS URL for registration:
+  #   http://<AGENT_SERVICE_NAME>.<namespace>.svc.cluster.local:<PORT>
+  # Leave unset to auto-detect from the pod hostname.
+  AGENT_SERVICE_NAME: "hermitcrab"
+
+  # Optional: override the full registration URL (takes precedence over AGENT_SERVICE_NAME).
+  # AGENT_URL: "http://hermitcrab.hermitcrab.svc.cluster.local:8080"
+
   LLM_MODEL: "deepseek-v4-flash"
   LLM_BASE_URL: "https://api.deepseek.com/anthropic"
   LLM_MAX_TOKENS: "4096"
   MAX_TOOL_ITERATIONS: "10"
   ALLOWED_COMMANDS: "ls,cat,grep,find,git,echo,head,tail,wc,sort,uniq,cut,tr,awk,sed,curl,wget,ping,kubectl"
-  REGISTRY_ENABLED: "true"
+  REGISTRY_ENABLED: "false"
   REGISTRY_URL: "http://web-console.a2a-registry-system.svc.cluster.local:8082"
   LOG_LEVEL: "info"

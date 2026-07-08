@@ -13,10 +13,14 @@ import (
 // ---------------------------------------------------------------------------
 
 // MemoryTools returns tools for memory management, backed by the memory FileStore.
-func MemoryTools(store *memory.FileStore) []Tool {
+func MemoryTools(store *memory.FileStore, snapshotters ...*memory.Snapshotter) []Tool {
+	var snapshotter *memory.Snapshotter
+	if len(snapshotters) > 0 {
+		snapshotter = snapshotters[0]
+	}
 	return []Tool{
 		&readMemoryTool{store: store},
-		&writeMemoryTool{store: store},
+		&writeMemoryTool{store: store, snapshotter: snapshotter},
 	}
 }
 
@@ -24,8 +28,10 @@ func MemoryTools(store *memory.FileStore) []Tool {
 
 type readMemoryTool struct{ store *memory.FileStore }
 
-func (t *readMemoryTool) Name() string        { return "read_memory" }
-func (t *readMemoryTool) Description() string { return "Read the content of a memory section (memory, user, or soul)." }
+func (t *readMemoryTool) Name() string { return "read_memory" }
+func (t *readMemoryTool) Description() string {
+	return "Read the content of a memory section (memory, user, or soul)."
+}
 func (t *readMemoryTool) Parameters() Parameters {
 	return Parameters{
 		Type: "object",
@@ -65,10 +71,15 @@ func (t *readMemoryTool) Execute(ctx context.Context, args map[string]any) (stri
 
 // --- write_memory ---
 
-type writeMemoryTool struct{ store *memory.FileStore }
+type writeMemoryTool struct {
+	store       *memory.FileStore
+	snapshotter *memory.Snapshotter
+}
 
-func (t *writeMemoryTool) Name() string        { return "write_memory" }
-func (t *writeMemoryTool) Description() string { return "Add a new entry to a memory section. Use to remember facts, conventions, or user preferences." }
+func (t *writeMemoryTool) Name() string { return "write_memory" }
+func (t *writeMemoryTool) Description() string {
+	return "Add a new entry to a memory section. Use to remember facts, conventions, or user preferences."
+}
 func (t *writeMemoryTool) Parameters() Parameters {
 	return Parameters{
 		Type: "object",
@@ -94,6 +105,11 @@ func (t *writeMemoryTool) Execute(ctx context.Context, args map[string]any) (str
 
 	if err := t.store.AppendEntry(memory.Section(section), entry); err != nil {
 		return fmt.Sprintf("Error writing to memory: %v", err), nil
+	}
+	if t.snapshotter != nil {
+		if _, err := t.snapshotter.Refresh(); err != nil {
+			return fmt.Sprintf("Entry added to %s, but refreshing memory snapshot failed: %v", section, err), nil
+		}
 	}
 
 	return fmt.Sprintf("Entry added to %s: %s", section, entry), nil

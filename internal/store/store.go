@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
@@ -15,6 +16,7 @@ import (
 
 // Store wraps a SQLite connection for session + message persistence.
 type Store struct {
+	mu sync.Mutex
 	db *sqlite3.Conn
 }
 
@@ -53,6 +55,9 @@ func (s *Store) migrate() error {
 // ---------------------------------------------------------------------------
 
 func (s *Store) SaveSession(ctx context.Context, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	stmt, _, err := s.db.Prepare(`INSERT OR IGNORE INTO sessions(id, created_at) VALUES(?, ?)`)
 	if err != nil {
 		return err
@@ -69,6 +74,9 @@ func (s *Store) SaveSession(ctx context.Context, sessionID string) error {
 // ---------------------------------------------------------------------------
 
 func (s *Store) SaveMessages(ctx context.Context, sessionID string, msgs []llm.Message) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	s.db.Exec(`DELETE FROM messages WHERE session_id = '` + escapeSQL(sessionID) + `'`)
 
 	stmt, _, err := s.db.Prepare(
@@ -94,6 +102,9 @@ func (s *Store) SaveMessages(ctx context.Context, sessionID string, msgs []llm.M
 }
 
 func (s *Store) GetMessages(ctx context.Context, sessionID string, limit int) ([]llm.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if limit <= 0 {
 		limit = 40
 	}
@@ -119,6 +130,9 @@ func (s *Store) GetMessages(ctx context.Context, sessionID string, limit int) ([
 
 // GetRecentTurns returns messages from the last N user turns.
 func (s *Store) GetRecentTurns(ctx context.Context, sessionID string, turns int) ([]llm.Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if turns <= 0 {
 		turns = 5
 	}
@@ -161,6 +175,9 @@ func (s *Store) GetRecentTurns(ctx context.Context, sessionID string, turns int)
 
 // SessionExists checks whether a session has been persisted.
 func (s *Store) SessionExists(sessionID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	stmt, _, err := s.db.Prepare(`SELECT 1 FROM sessions WHERE id = ? LIMIT 1`)
 	if err != nil {
 		return false
